@@ -24,6 +24,8 @@ The source view opens read-only — no caret, no undo, no save, and no unsaved-c
 **The rendering details are the ones a reader expects.**
 Fenced code is highlighted per language (Prism, 57 grammars; a language it does not have stays plain text instead of growing a warning), and every block — fenced or indented, named or bare — carries a caption row with the language and a `copy this code` button. Footnotes become one numbered section at the end with a `↩` back to every citation, and math typesets through KaTeX — `$…$`, `$$…$$`, chemistry included. Math is the one switch here: it is off by default because turning it on takes `$` away from ordinary text, and a document that talks about prices should keep talking about prices. Chinese and Japanese write emphasis the way they are read — `中文**"加粗"**中文` is bold, where CommonMark refuses it because its rules treat an ideograph exactly like a Latin letter; marktext, Typora and the VS Code preview widen the same shape, and nothing else changes.
 
+With math on, inline TeX such as `\(100\mathrm{mm}\)`, `\(x^2\)` and `\(a_{1}\)` works in a single run of plain text. Escaped prose such as `\(note\)` keeps its ordinary parentheses. Use `$…$` for a bare variable or a formula that includes Markdown formatting.
+
 **Big files and odd encodings do not get in the way.**
 A single file is read up to 8 MiB, and anything past that is marked "truncated" rather than quietly dropped. UTF-8, UTF-8 BOM, UTF-16LE and UTF-16BE are detected and reported in the status bar; a file whose line endings are mixed is refused on save rather than silently normalised.
 

@@ -112,6 +112,30 @@ fn options(math: bool) -> Options {
     }
 }
 
+/// `\(…\)` also escapes ordinary parentheses in CommonMark. Require a TeX command,
+/// superscript or braced subscript so prose and identifiers like `\(file_name\)` stay text.
+fn looks_like_tex(tex: &str) -> bool {
+    // The separators in a Windows path also look like TeX commands.
+    if matches!(tex.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return false;
+    }
+    let mut bytes = tex.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                // Consume the escaped character too: neither `\^` nor `\\` is a marker.
+                if bytes.next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                    return true;
+                }
+            }
+            b'^' if bytes.peek().is_some_and(|c| !c.is_ascii_whitespace()) => return true,
+            b'_' if bytes.peek() == Some(&b'{') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn heading_level_u8(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
@@ -407,9 +431,22 @@ pub fn render_with(src: &str, image: ImageResolver<'_>, math: bool) -> RenderedD
     // patched in `Footnotes`-independent `out` indices when the paragraph closes.
     let mut paragraph_has_other_content = false;
     let mut display_math_candidates: Vec<usize> = Vec::new();
+    let mut tex_open = None;
+    let mut literal_depth = 0usize;
 
     for (event, range) in Parser::new_ext(body, options(math)).into_offset_iter() {
         let at = |r: &Range<usize>| lines.line_of(body_start + r.start);
+
+        // Only plain, consecutive text may form a pair. Account for code fences here,
+        // before a diagram consumes its closing event, and leave image alt text alone.
+        if math && !matches!(event, Event::Text(_)) {
+            tex_open = None;
+            match &event {
+                Event::Start(Tag::Image { .. } | Tag::CodeBlock(_)) => literal_depth += 1,
+                Event::End(TagEnd::Image | TagEnd::CodeBlock) => literal_depth -= 1,
+                _ => {}
+            }
+        }
 
         // Only `source` is written here; the rest of the tuple is read when the block closes.
         if let Some((_, _, source, _)) = capture.as_mut() {
@@ -491,6 +528,29 @@ pub fn render_with(src: &str, image: ImageResolver<'_>, math: bool) -> RenderedD
             Event::End(TagEnd::Heading(_)) => {
                 current_heading = None;
                 out.push(event);
+            }
+            // pulldown drops the escaping slash and starts a Text event at the parenthesis.
+            // Keep normal text until the pair closes (even `a_{1}` spans several events),
+            // then recover the original TeX from the source, including escaped punctuation.
+            Event::Text(CowStr::Borrowed(text))
+                if math && literal_depth == 0 && body[..range.start].ends_with('\\') =>
+            {
+                let mut tail = text;
+                if text.starts_with('(') {
+                    tex_open = Some((range.start + 1, out.len()));
+                } else if let (Some(rest), Some((start, index))) = (text.strip_prefix(')'), tex_open)
+                {
+                    tex_open = None;
+                    let tex = body[start..range.start - 1].trim();
+                    if looks_like_tex(tex) {
+                        out.truncate(index);
+                        out.push(Event::InlineMath(CowStr::Borrowed(tex)));
+                        tail = rest;
+                    }
+                }
+                if !tail.is_empty() {
+                    out.push(Event::Text(CowStr::Borrowed(tail)));
+                }
             }
             // Math. A `$$…$$` that shares its paragraph with anything else is demoted to inline:
             // `.math-display` is a centred block, and a centred block inside a sentence is a
@@ -794,6 +854,55 @@ mod tests {
             doc.html.contains("<span class=\"math math-inline\">x^2</span>"),
             "{}",
             doc.html
+        );
+    }
+
+    #[test]
+    fn tex_parentheses_require_math_and_keep_the_original_tex() {
+        let source = r"低温 \( -20^{\circ}C \) 和 \(100\mathrm{mm}\)，\(x^2\) 与 \(a_{1}\)。";
+        let dollars = r"低温 $-20^{\circ}C$ 和 $100\mathrm{mm}$，$x^2$ 与 $a_{1}$。";
+        let doc = render_with(source, &|_| None, true);
+        assert_eq!(doc.html, render_with(dollars, &|_| None, true).html);
+        let escapes = render_with(r"\(\frac{x}{2}\,\{a\}\)", &|_| None, true);
+        assert!(escapes.html.contains(r">\frac{x}{2}\,\{a\}</span>"));
+        assert_eq!(
+            render(source).html.trim(),
+            r"<p>低温 ( -20^{\circ}C ) 和 (100\mathrm{mm})，(x^2) 与 (a_{1})。</p>"
+        );
+    }
+
+    #[test]
+    fn tex_parentheses_respect_markdown_escapes_and_boundaries() {
+        for source in [
+            r"\(说明\) (x^2) \(a_b\) \(a\^b\) \(\\alpha\)",
+            r"\(C:\work\notes\) \(file_name\) \(\) \[x^2\]",
+            r"\\(x^2\\) \\(x^2\) \(x^2\\) \(missing^2",
+            r"\(x^2 *emphasis* y\) \(x^2 [text](url) y\)",
+            r"[link](file\(x^2\).md) ![\(x^2\)](img)",
+            r"`\(x^2\)`",
+            "    \\(x^2\\)\n",
+            "```tex\n\\(x^2\\)\n```",
+            "\\(x^2\n+ y\\)",
+        ] {
+            assert_eq!(render_with(source, &|_| None, true).html, render(source).html, "{source}");
+        }
+    }
+
+    #[test]
+    fn tex_parentheses_do_not_leak_across_diagrams_or_swallow_heading_text() {
+        let source = "```mermaid\nA-->B\n```\n\n# 标题 \\(x^2\\) 后文\n\n\\(\\alpha\\)\\(x_{2}\\)";
+        let doc = render_with(source, &|_| None, true);
+        assert_eq!(doc.headings[0].text, render(source).headings[0].text);
+        assert_eq!(doc.html.matches("math-inline").count(), 3, "{}", doc.html);
+    }
+
+    #[test]
+    fn tex_parentheses_do_not_reparse_dollar_math() {
+        let source = "$\\(x^2\\)$ and \\(x^2\\)\n\n$$\n\\(x^2\\)\n$$";
+        let dollars = "$\\(x^2\\)$ and $x^2$\n\n$$\n\\(x^2\\)\n$$";
+        assert_eq!(
+            render_with(source, &|_| None, true).html,
+            render_with(dollars, &|_| None, true).html
         );
     }
 

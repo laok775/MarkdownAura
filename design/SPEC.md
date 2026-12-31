@@ -1264,6 +1264,9 @@ find their document rewritten by a setting they never asked for. `pulldown-cmark
 refuses the two adjacent-`$` forms that produce the classic false positives; it is the
 remaining freedom that the switch is for.
 
+- **Inline TeX can use `\(…\)` in plain text.** With math on, a TeX control word, a superscript
+  or a braced subscript distinguishes `\(100\mathrm{mm}\)`, `\(x^2\)` and `\(a_{1}\)` from
+  ordinary CommonMark escapes such as `\(note\)`. The pair cannot cross a line or markup boundary.
 - **`$$` is display math only when it has its paragraph to itself.** `text $$a=1$$ text` renders
   inline instead: `.katex-display` is a centred block, and a centred block in the middle of a
   sentence breaks the paragraph around it (pandoc's rule; `marktext` demotes the same way). The
